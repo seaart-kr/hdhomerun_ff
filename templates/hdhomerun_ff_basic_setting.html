@@ -35,8 +35,9 @@
             <input type="text" class="form-control" id="hdhr_epg_provider_priority" name="basic_epg_provider_priority" value="{{ arg.get('basic_epg_provider_priority','') }}" placeholder="예: KT, SK, LG" autocomplete="off" spellcheck="false">
             <button type="button" class="btn btn-outline-primary mt-2" id="hdhr_epg_refresh_btn">EPG 저장·불러오기</button>
             <button type="button" class="btn btn-outline-secondary mt-2" id="hdhr_epg_match_btn" {% if not epg_channels %}disabled{% endif %}>EPG 채널 자동 연결</button>
+            <button type="button" class="btn btn-outline-danger mt-2" id="hdhr_epg_reset_btn" data-device-id="{{ arg.get('basic_hdhomerun_device_id', '') }}" {% if not epg_matched_count %}disabled{% endif %}>EPG 매칭 전체 초기화</button>
             <small class="form-text text-muted">채널명과 공용 기준표의 별칭으로 편성표를 연결합니다. 여러 공급처에서 같은 채널을 받으면 위 순서를 적용합니다. 기존 연결과 채널명은 유지합니다.</small>
-            <small class="form-text text-muted">불러온 EPG {{ epg_channels|length }}개{% if epg_updated_time %} · 저장 시각 {{ epg_updated_time }}{% endif %}</small>
+            <small class="form-text text-muted">불러온 EPG {{ epg_channels|length }}개 · 연결된 채널 {{ epg_matched_count }}개{% if epg_updated_time %} · 저장 시각 {{ epg_updated_time }}{% endif %}</small>
             <div id="hdhr_epg_result" class="small mt-2" role="status" aria-live="polite"></div>
           </div>
         </div>
@@ -584,18 +585,22 @@
       selectAddress();
     }
   });
-  $('#hdhr_epg_refresh_btn, #hdhr_epg_match_btn').on('click',function(){
-    var button=$(this).prop('disabled',true),refresh=button.attr('id')==='hdhr_epg_refresh_btn';
+  var epgButtons=$('#hdhr_epg_refresh_btn, #hdhr_epg_match_btn, #hdhr_epg_reset_btn');
+  epgButtons.on('click',function(){
+    var button=$(this),refresh=button.attr('id')==='hdhr_epg_refresh_btn',reset=button.attr('id')==='hdhr_epg_reset_btn';
+    if(reset && !window.confirm('현재 장비의 EPG 연결을 모두 초기화할까요? 수동으로 연결한 EPG도 해제되며, 수동 채널명·그룹·아이콘·출력 설정과 EPG 원본은 유지됩니다.')) return;
+    var activeButtons=epgButtons.filter(':enabled').prop('disabled',true);
     var data={basic_epg_provider_priority:$('#hdhr_epg_provider_priority').val()};
     if (refresh) data.basic_epg_url=$('#hdhr_epg_source').val();
-    $('#hdhr_epg_result').text(refresh ? 'EPG를 불러오는 중…' : '공용 기준표로 EPG 채널을 연결하는 중…').removeClass('text-danger');
-    $.ajax({url:root+(refresh ? 'refresh_epg' : 'auto_match_epg'),type:'POST',dataType:'json',timeout:90000,global:false,
+    if (reset) data={confirm:'yes',device_id:button.attr('data-device-id')};
+    $('#hdhr_epg_result').text(reset ? 'EPG 연결을 초기화하는 중…' : refresh ? 'EPG를 불러오는 중…' : '공용 기준표로 EPG 채널을 연결하는 중…').removeClass('text-danger');
+    $.ajax({url:root+(reset ? 'reset_epg_matches' : refresh ? 'refresh_epg' : 'auto_match_epg'),type:'POST',dataType:'json',timeout:90000,global:false,
       data:data
     }).done(function(ret){
       $('#hdhr_epg_result').text(ret.msg || '처리했습니다.').toggleClass('text-danger',ret.ret!=='success');
       if(ret.ret==='success') window.location.reload();
     }).fail(function(){$('#hdhr_epg_result').text('EPG 작업에 실패했습니다. 기존 저장값은 유지됩니다.').addClass('text-danger');
-    }).always(function(){button.prop('disabled',false);});
+    }).always(function(){activeButtons.prop('disabled',false);});
   });
   $('.hdhr-channel-epg-save').on('click',function(){
     var button=$(this).prop('disabled',true),cell=button.closest('.hdhr-channel-field'),status=cell.find('.hdhr-channel-epg-result');

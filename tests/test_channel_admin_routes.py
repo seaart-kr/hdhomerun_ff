@@ -2,6 +2,7 @@ import importlib.util
 import io
 import logging
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -179,6 +180,65 @@ class AdminRoutesTest(unittest.TestCase):
         guide = ET.fromstring(self.client.get('/api/epg_shyni.xml', buffered=True).data)
         self.assertEqual([(e.tag, e.get('id') or e.get('channel')) for e in guide],
                          [('channel', 'radio.sk'), ('programme', 'radio.sk')])
+
+    def test_bulk_epg_reset_is_device_scoped_and_allows_rematching(self):
+        self.seed_epg(b'''<tv>
+          <channel id="radio.kt"><display-name>Radio Name</display-name></channel>
+          <channel id="radio.sk"><display-name>Radio Name</display-name></channel>
+          <programme channel="radio.sk"><title>Radio Show</title></programme></tv>''')
+        self.store.set_name('free', 'Radio Name')
+        self.store.set_selected('free', True)
+        self.store.set_group('free', '즐겨찾기')
+        self.store.set_logo('free', 'https://example.test/logo.png')
+        self.store.set_channel_profile('free', 'copy')
+        self.store.set_epg('free', 'radio.kt', 'Radio Name')
+        self.store.set_epg('encrypted', 'radio.kt', 'Radio Name')
+        self.store.replace_preset_scan_channels('other', [dict(self.rows[0], channel_id='other', device_id='other')])
+        self.store.set_epg('other', 'radio.sk', 'Radio Name')
+        self.store.save_group_rules({'master_exact': {'radio name': '라디오'},
+                                     '_channel_ids': {'master_exact': {'radio name': ['1']}}})
+        Settings.set('basic_epg_provider_priority', 'kt,sk')
+        cache = self.module.EPGCache().snapshot(Settings.get('basic_epg_url'))
+        settings = Settings.to_dict()
+
+        def stored_rows():
+            with sqlite3.connect(self.store.path) as db:
+                db.row_factory = sqlite3.Row
+                return {row['channel_id']: {key: row[key] for key in row.keys() if key != 'updated_time'}
+                        for row in db.execute('SELECT * FROM hdhomerun_ff_channel')}
+
+        before = stored_rows()
+        route = '/ajax/reset_epg_matches'
+        self.assertIn('EPG 매칭 전체 초기화', self.client.get('/menu/device').text)
+        self.assertEqual(self.client.get(route).status_code, 405)
+        self.assertEqual(self.client.post(route, data={'device_id': 'box'}).json['ret'], 'warning')
+        self.assertEqual(self.client.post(route, data={'device_id': 'other', 'confirm': 'yes'}).json['ret'], 'warning')
+        self.assertEqual(stored_rows(), before)
+
+        reset = self.client.post(route, data={'device_id': 'box', 'confirm': 'yes'}).json
+        self.assertEqual(reset['reset'], 2)
+        self.assertEqual(reset['ret'], 'success')
+        expected = {key: dict(value) for key, value in before.items()}
+        for key in ('free', 'encrypted'):
+            expected[key].update(epg_channel_id='', epg_channel_name='')
+        self.assertEqual(stored_rows(), expected)
+        self.assertEqual(Settings.to_dict(), settings)
+        self.assertEqual(self.module.EPGCache().snapshot(Settings.get('basic_epg_url')), cache)
+        self.assertIn('연결된 채널 0개', self.client.get('/menu/device').text)
+        self.assertEqual(self.client.post(route, data={'device_id': 'box', 'confirm': 'yes'}).json['reset'], 0)
+        self.assertEqual(list(ET.fromstring(self.client.get('/api/epg_shyni.xml', buffered=True).data)), [])
+
+        rematched = self.client.post('/ajax/auto_match_epg', data={'basic_epg_provider_priority': 'SK, KT'}).json
+        self.assertEqual(rematched['matched'], 1)
+        self.assertEqual(self.store.get_channel('free')['epg_channel_id'], 'radio.sk')
+        self.assertEqual(self.store.get_channel('other')['epg_channel_id'], 'radio.sk')
+        self.assertIn('tvg-id="radio.sk"', self.client.get('/api/m3u_shyni').text)
+
+    def test_bulk_epg_reset_works_if_source_no_longer_exists(self):
+        self.store.set_epg('free', 'old.epg', 'Old Name')
+        response = self.client.post('/ajax/reset_epg_matches', data={'device_id': 'box', 'confirm': 'yes'})
+        self.assertEqual(response.json['reset'], 1)
+        self.assertEqual(self.store.get_channel('free')['name'], 'Program 3')
 
     def test_shared_sheet_matches_different_scan_and_myepg_names(self):
         self.seed_epg(b'''<tv>

@@ -390,6 +390,18 @@ class ChannelStore:
                     (entry['id'], entry['name'], now_str(), channel_id)).rowcount
         return count
 
+    def reset_epg_matches(self, device_id: str) -> int:
+        """Clear stored EPG links for a single device, keeping channel overrides."""
+        device_id = str(device_id or '').strip()
+        if not device_id:
+            raise ValueError('먼저 사용할 장비를 확인하세요.')
+        self.init_db()
+        with self._connection() as connection:
+            return connection.execute('''UPDATE hdhomerun_ff_channel
+                SET epg_channel_id='', epg_channel_name='', updated_time=?
+                WHERE device_id=? AND (COALESCE(epg_channel_id, '') != '' OR COALESCE(epg_channel_name, '') != '')''',
+                (now_str(), device_id)).rowcount
+
     def delete_channel(self, channel_id: str) -> bool:
         """Remove the saved row only; the next scan may discover it again."""
         self.init_db()

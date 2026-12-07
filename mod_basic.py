@@ -292,6 +292,7 @@ class ModuleBasic(PluginModuleBase):
             'channels': channels,
             'encrypted_channel_count': sum(c['encrypted'] for c in channels),
             'epg_channels': epg.get('channels', []),
+            'epg_matched_count': sum(bool(c['epg_channel_id'] or c['epg_channel_name']) for c in channels),
             'epg_updated_time': epg.get('updated_time', ''),
             'epg_api_url': _api_url(f'/{P.package_name}/api/{_SHYNI_EPG_ENDPOINT}') if epg else '',
             'channel_groups': channel_groups,
@@ -357,6 +358,17 @@ class ModuleBasic(PluginModuleBase):
                     except (OSError, ParseError, ValueError):
                         return jsonify({'ret': 'warning', 'msg': '저장된 편성표를 읽지 못했습니다.'}), 503
                 return jsonify({'programmes': programmes}), 200, {'Cache-Control': 'no-store'}
+            if sub == 'reset_epg_matches':
+                if req.method != 'POST':
+                    return jsonify({'ret': 'warning', 'msg': 'POST 요청이 필요합니다.'}), 405
+                if not _is_true(req.form.get('confirm')):
+                    raise ValueError('EPG 매칭 전체 초기화 확인이 필요합니다.')
+                device_id = P.ModelSetting.get('basic_hdhomerun_device_id')
+                if not device_id or req.form.get('device_id') != device_id:
+                    raise ValueError('현재 장비가 바뀌었습니다. 화면을 새로고침하세요.')
+                count = _store().reset_epg_matches(device_id)
+                return jsonify({'ret': 'success', 'reset': count,
+                    'msg': f'EPG 연결 {count}개를 초기화했습니다. [EPG 채널 자동 연결]을 눌러 다시 연결하세요.'})
             if sub in {'refresh_epg', 'auto_match_epg', 'set_channel_epg'}:
                 if req.method != 'POST':
                     return jsonify({'ret': 'warning', 'msg': 'POST 요청이 필요합니다.'}), 405
